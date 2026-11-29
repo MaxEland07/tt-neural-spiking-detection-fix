@@ -11,11 +11,12 @@ module spike_detector (
 
 
     // same width as abs_diff so this is a clean 15-bit compare
-    localparam [15:0] threshold = 16'd150;
+    wire signed [16:0] difference;
 
-    wire [15:0] abs_diff;
-    assign abs_diff = (sample > ema) ? (sample - ema) : (ema - sample);
-    assign raw_spike = (abs_diff > threshold);
+    assign difference = $signed(sample) - $signed(ema);
+
+    assign raw_spike = (difference > 17'sd150) ||
+                    (difference < -17'sd150);
 
 endmodule
 
