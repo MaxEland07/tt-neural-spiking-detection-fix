@@ -15,8 +15,7 @@ module spike_detector (
 
     assign difference = $signed(sample) - $signed(ema);
 
-    assign raw_spike = (difference > 17'sd150) ||
-                    (difference < -17'sd150);
+    assign raw_spike = (difference < -17'sd143);
 
 endmodule
 
