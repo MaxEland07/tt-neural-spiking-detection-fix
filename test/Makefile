@@ -6,7 +6,7 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = exponential_moving_average.v spike_detector.v tt_um_rs2387_project.v
+PROJECT_SOURCES = exponential_moving_average.v spi_interface.v spike_detector.v tt_um_rs2387_project.v
 
 ifneq ($(GATES),yes)
 
