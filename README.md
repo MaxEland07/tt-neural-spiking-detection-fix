@@ -1,119 +1,74 @@
 # Real-Time Neural Spike Detector ASIC
 
 **UniChip Competition · Tiny Tapeout GF180 · 1 × 1 tile**  
-**Top-level module:** `tt_um_rs2387_project`  
-**Authors:** Ryan John Sabra and Marcus Ho
-
-A compact digital ASIC for detecting extracellular neural spikes as samples arrive from an external 16-bit ADC. The completed design uses an **SPI receiver**, a **signed exponential moving average (EMA)** to track the signal baseline, a **fixed negative-spike threshold**, and a **rising-edge filter** to turn threshold crossings into digital event flags.
+**Authors:** Ryan John Sabra and Marcus Ho  
+**Top-level Verilog module:** `tt_um_rs2387_project`
 
 ## Final result
 
-![Final fixed-EMA detector at the finished -143 ADC threshold, showing detected spikes, matched high-confidence references and missed references](docs/images/final_ema_143_result.png)
+![Final detector at the -143 ADC threshold: Channel 2 waveform with detected events, high-confidence matches and missed reference spikes](docs/images/final_ema_143_result.png)
 
-The finished detector uses a **single EMA with alpha = 1/16** and reports a spike when the signed difference between the incoming sample and EMA baseline is **less than −143 ADC counts**:
+The completed design detects extracellular neural spike events using a **signed 16-bit input from an external SPI ADC**, a **single exponential moving average (EMA)** and a **negative-only, fixed threshold of −143 ADC counts**. A rising-edge filter outputs one digital event pulse when the threshold condition first becomes true.
 
-```text
-raw_spike = (sample - ema < -143)
-```
-
-On **20,000 samples (2 seconds at 10 kHz)** of real extracellular recording data, evaluated against **19 high-confidence reference spike events**, the final detector achieved:
-
-| Final measurement | Result |
+| Metric on the 2-second test recording | Final result |
 | --- | ---: |
-| **High-confidence spikes detected** | **17 / 19** |
-| **High-confidence recall** | **89.5%** |
-| High-confidence spikes missed | 2 |
-| Total rising-edge output pulses | 24 |
-| Outputs matching high-confidence references | 17 |
-| Outputs near excluded moderate-confidence annotations | 3 |
-| Other outputs unmatched to annotated spikes | 4 |
-| **Precision (excluding ambiguous moderate-associated outputs)** | **81.0%** |
-| **F1 score / recall-weighted F2 score** | **0.850 / 0.876** |
-| **Digital latency from new ADC sample to spike-detected output** | **< 1 µs** |
+| **High-confidence spike recall** | **89.5% (17 / 19)** |
+| **Precision, excluding moderate-associated ambiguous outputs** | **81.0% (17 / 21 scored pulses)** |
+| **F1 / recall-weighted F2** | **0.850 / 0.876** |
+| Missed high-confidence reference events | 2 |
+| Total event output pulses | 24 |
+| Pulses matching high-confidence references | 17 |
+| Pulses near moderate-confidence annotations (excluded from scoring) | 3 |
+| Other unmatched pulses | 4 |
+| **Detection threshold** | **`sample - ema < -143`** |
+| **ADC-ready to digital detection** | **< 1 µs nominal at 20 MHz**, excluding ADC acquisition and conversion |
 
-**These are results for the 19 high-confidence annotated events—not a claim that the chip detects every biological spike.** The three outputs near moderate-confidence annotations are excluded from precision scoring rather than automatically classified as false positives. If those three are instead counted as unmatched, precision is **17/24 = 70.8%**.
+The latency figure describes the **digital interface and detection path after the ADC indicates that a conversion is ready**; it is not the ADC's sampling or conversion time. At 20 MHz, the 16-bit SPI read takes approximately 0.8 µs, followed by combinational comparison and the output pulse. The sub-microsecond estimate depends on the external ADC's SPI timing and physical timing closure.
 
-This is the **finished detector**. It is a **fixed-threshold EMA design**, not the dynamic MAD alternative. We explored both approaches during testing, but the final hardware choice was the simpler **negative-only EMA detector with threshold −143 ADC counts**, because it gave the strongest practical balance between **high recall, reasonable precision, low hardware complexity and fast response time**.
+**Benchmark scope:** The 19 high-confidence spike timestamps were independently annotated from Channel 1. The ASIC itself receives **only Channel 2**. The three outputs near moderate-confidence annotations are not treated as confirmed false detections; if all 24 output pulses are included in the precision denominator, precision is **70.8% (17/24)**. These figures describe agreement with this finite reference, not exhaustive accuracy across all neural activity.
 
 ## How did we get there though?
 
-At first, the project was evaluated mainly by plotting the neural signal and counting spike flags. A single EMA with a bipolar threshold of ±150 produced **21 output pulses**, which looked plausible on a two-second waveform—but **21 detections alone did not tell us which real spikes had been found or missed**. In particular, a negative spike and its positive rebound could each cross a bipolar threshold and be reported separately.
+The initial implementation combined an EMA with a **bipolar ±150 ADC threshold**. It produced 21 output events on a 20,000-sample extracellular recording, but a plausible-looking count is not a reliable accuracy measure: some neural spikes may be missed, and a negative trough followed by a positive rebound can cause separate positive and negative threshold crossings.
 
-To measure performance properly, we created a **timestamped reference** from a separate, simultaneously recorded extracellular channel. We inspected individual waveforms, identified the **negative trough of each spike-shaped event**, and assigned a confidence label. This produced **30 candidate events: 19 high-confidence and 11 moderate-confidence**.
+We therefore extended the evaluation by constructing a **timestamped reference from a separate, synchronously recorded extracellular channel**. We annotated the negative troughs of spike-shaped waveforms and classified **30 candidate events** as **19 high-confidence** or **11 moderate-confidence**. Comparing the detector's actual rising-edge pulses against these timestamps revealed which high-confidence events were detected and missed.
 
-That better reference exposed a central lesson: **counting spikes and measuring spike-detection accuracy are not the same thing**. We therefore compared actual rising-edge output pulses against the reference timestamps, explored fixed and dynamic threshold strategies, and chose the final negative-only EMA detector. The rest of this README explains the hardware, experiments and results.
+We tested fixed EMA thresholds and a noise-adaptive running-MAD threshold, with identical event-matching rules. The final design uses the **negative-only fixed EMA threshold at −143 ADC**: it is hardware-efficient and gave the best practical balance of high-confidence recall and unwanted outputs in this evaluation. The final chip also uses **SPI input** instead of the original direct parallel sample bus.
 
-## 1. What the chip does
+## 1. Hardware architecture
 
-Extracellular electrodes measure small voltage fluctuations caused by nearby neuronal activity. A raw recording contains slow changes in its baseline as well as fast spike-shaped transients. Instead of sending every sample to a processor for detection, the ASIC performs a simple local operation and outputs a **spike-event flag**.
-
-The design is intended as a building block for multichannel neural acquisition, brain–computer interfaces and closed-loop neuroscience systems. It does **not** contain an analogue-to-digital converter or attempt to identify the neuron that produced a spike; an external ADC supplies the digital samples.
-
-### Final signal-processing pipeline
+The detector is a compact **digital** design. It does not contain an analogue front end or ADC; a separate ADC supplies signed 16-bit samples. Four synthesizable Verilog modules form the signal path:
 
 ```text
-External ADC: signed 16-bit sample
-          |
-          | MISO + ADC-ready
-          v
-+---------------------------+
-| spi_interface             | <-- SPI Mode 0, 16 bits, MSB first
-+---------------------------+
-          | raw_sample[15:0]
-          | sample_valid
-          +------------------------+
-          |                        |
-          v                        |
-+---------------------------+      |
-| exponential_moving_average|      |  signed EMA, alpha = 1/16
-+---------------------------+      |
-          | ema[15:0]              |
-          +------------------------+
-          v
-+---------------------------+
-| spike_detector            |
-| difference = sample - ema |
-| raw_spike = difference    |
-|             < -143        |
-+---------------------------+
-          |
-          v
-+---------------------------+
-| Rising-edge pulse filter  |
-| 0 -> 1 threshold crossing |
-+---------------------------+
-          |
-          v
-uo_out[0] = filtered_spike
+External 16-bit ADC
+   │ MISO + ADC-ready
+   ▼
+spi_interface                 16-bit, MSB-first, SPI Mode 0
+   │ raw_sample[15:0], sample_valid
+   ├──────────────────────────────────────────┐
+   ▼                                          │
+exponential_moving_average                   │
+   │ ema[15:0]                                │
+   └──────────────────────────┐               │
+                              ▼               ▼
+                         spike_detector (sample - EMA < -143)
+                              │ raw_spike
+                              ▼
+                         rising-edge filter
+                              │
+                              ▼
+                       uo_out[0]: filtered_spike
 ```
 
-### Pinout
+### Signed EMA baseline filter
 
-| Tiny Tapeout signal | Direction | Function |
-| --- | --- | --- |
-| `clk` | Input | System clock (40 MHz specified in `info.yaml`) |
-| `rst_n` | Input | Active-low reset |
-| `ena` | Input | Design enable |
-| `ui_in[0]` | Input | SPI `MISO` |
-| `ui_in[1]` | Input | ADC data-ready signal |
-| `ui_in[7:2]` | Input | Unused |
-| `uio_in[7:0]` | Input | Unused |
-| `uo_out[0]` | Output | `filtered_spike` event flag |
-| `uo_out[1]` | Output | SPI `SCLK` |
-| `uo_out[2]` | Output | SPI chip-select `CS` (active low) |
-| `uo_out[3]` | Output | SPI `MOSI` (driven low) |
-| `uo_out[7:4]` | Output | Tied low |
-| `uio_out[7:0]`, `uio_oe[7:0]` | Output | Tied low; bidirectional pins are inputs |
-
-### Four RTL modules
-
-**`src/spi_interface.v` — Serial sample acquisition.** Receives 16-bit, MSB-first ADC words in SPI Mode 0. It synchronises the ADC-ready signal, controls chip select, shifts in samples on rising clock edges, and asserts `sample_valid` when a complete word is available. The serial interface replaces the original direct parallel sample-pin input, allowing the chip to accept data from an external SPI ADC with fewer data pins. The external ADC must meet the chosen ready-signal polarity, bit order and SPI timing.
-
-**`src/exponential_moving_average.v` — Signed baseline estimation.** Maintains a 20-bit signed accumulator with four fractional bits. The EMA updates once per valid sample using shift-and-add arithmetic:
+The EMA follows slow changes in signal baseline without a general-purpose multiplier. Its smoothing factor is **α = 1/16**:
 
 $$
-E[n] \approx E[n-1] + \frac{x[n]-E[n-1]}{16}.
+E[n] \approx E[n-1] + \frac{x[n] - E[n-1]}{16}.
 $$
+
+`exponential_moving_average.v` uses a **20-bit signed accumulator with four fractional bits**, initialised from the first valid sample and updated on subsequent valid samples:
 
 ```verilog
 wire signed [19:0] sample_extended = {{4{sample[15]}}, sample};
@@ -125,9 +80,11 @@ ema_accumulator <= ema_accumulator
 assign ema = ema_accumulator[19:4];
 ```
 
-On the first accepted sample, the accumulator is initialised to that sample shifted left by four bits. Arithmetic right shifting (`>>>`) and sign extension allow signed 16-bit samples to be processed correctly. This avoids general-purpose multipliers.
+The arithmetic right shift (`>>>`) preserves the sign. The baseline is stored between samples so the detector can use the previous EMA state for each newly received sample.
 
-**`src/spike_detector.v` — Combinational spike comparison.** Subtracts the 16-bit signed EMA estimate from the 16-bit signed input using a **17-bit signed difference**, then applies the final negative-only criterion:
+### Negative-only spike comparator
+
+The detector computes a 17-bit signed difference to avoid truncating the subtraction of two signed 16-bit values:
 
 ```verilog
 wire signed [16:0] difference;
@@ -135,9 +92,11 @@ assign difference = $signed(sample) - $signed(ema);
 assign raw_spike = (difference < -17'sd143);
 ```
 
-The negative-only comparison targets the trough of a typical negative-first extracellular spike. It does not independently trigger on the positive rebound. The final threshold is **fixed at 143 ADC counts below the baseline**; a running MAD circuit is **not** in the final RTL.
+The comparator focuses on **negative-going extracellular spikes** and does not independently flag the positive rebound. The threshold is **fixed**; the final RTL does not include the tested MAD noise estimator.
 
-**`src/tt_um_rs2387_project.v` — Integration and event output.** Connects SPI acquisition, EMA, detection and the existing rising-edge filter:
+### Rising-edge event output
+
+A new event is emitted when `raw_spike` transitions from `0` to `1` at a valid sample. Consecutive above-threshold samples therefore do not each create a new pulse.
 
 ```verilog
 always @(posedge clk) begin
@@ -149,185 +108,209 @@ end
 
 assign filtered_spike = raw_spike && !previous_raw_spike &&
                         ena && ema_valid && sample_valid;
-
-assign uo_out = {4'b0000, spi_mosi, spi_cs, spi_sclk, filtered_spike};
 ```
 
-`raw_spike` can stay high over consecutive qualifying samples; `filtered_spike` goes high at a **new 0 → 1 crossing**. This is not a refractory timer: if the signal falls back below threshold and crosses again, another pulse is possible. In the SPI design, `sample_valid` is asserted on a falling clock edge and the previous-spike register is updated on the subsequent rising edge, making the event indication a **combinational, sample-valid-qualified pulse**, not a full-clock-cycle registered signal.
+The SPI receiver asserts `sample_valid` at a falling edge; the previous-spike register updates on the following rising edge. The output is therefore a **combinational pulse qualified by `sample_valid`**, not a permanently latched or full-cycle registered flag. There is no refractory period or software-style event grouping inside the ASIC.
 
-## 2. Recording and reference ground truth
+![Rising-edge pulse behaviour](docs/images/rising_edge_output_zoom.png)
 
-We used the [CRCNS HC-1 dataset](https://crcns.org/data-sets/hc/hc-1), recording **`d533101`** from **`d5331`**, sampled at **10 kHz**. Two seconds of synchronised recording were used for this evaluation:
+### SPI interface and Tiny Tapeout pinout
 
-| Data | Purpose |
-| --- | --- |
-| **Channel 2** | Extracellular waveform supplied to the chip or software detector |
-| **Channel 1** | Separate extracellular waveform used **offline** to annotate reference event times |
-| `channel_1_spike_reference.csv` | Timestamped, confidence-labelled spike candidates derived from Channel 1 |
+The final `spi_interface.v` accepts **16-bit, MSB-first SPI Mode 0** words, controlled by an active-low chip-select. It synchronises the ADC-ready input, shifts the serial data into a signed sample, and issues a `sample_valid` strobe for the completed word. The digital SPI interface replaces the original parallel neural-sample input pins.
 
-Channel 1 is **not supplied to the chip**; it provides reference timestamps for offline performance measurement. Events on Channel 2 without a Channel 1 match are labelled *unmatched detections*, not proven non-neural activity.
+| Signal | Direction | Function |
+| --- | --- | --- |
+| `clk` | Input | System clock, configured for **20 MHz** |
+| `rst_n` | Input | Active-low reset |
+| `ena` | Input | Design enable |
+| `ui_in[0]` | Input | ADC SPI MISO |
+| `ui_in[1]` | Input | ADC data-ready, rising-edge indication |
+| `uo_out[0]` | Output | Digital spike event (`filtered_spike`) |
+| `uo_out[1]` | Output | SPI SCLK |
+| `uo_out[2]` | Output | SPI CS, active low |
+| `uo_out[3]` | Output | SPI MOSI, tied low |
+| `ui_in[7:2]`, `uio_in[7:0]` | Input | Unused |
+| `uo_out[7:4]`, `uio_out[7:0]`, `uio_oe[7:0]` | Output | Tied low |
 
-### How the reference was made
+The external ADC must be compatible with the receiver's data-ready signalling, serial word length, bit order, SPI clock timing and voltage interface.
 
-The reference-generation analysis identified sharp negative troughs with plausible subsequent positive rebounds, evaluated waveform/template strength, and recorded **one timestamp per event** to avoid counting the upward return as a second spike. The resulting CSV includes:
+## 2. Neural recording and reference
 
-```csv
-event_id,sample_index,time_seconds,adc_count,baseline_adc,negative_depth_adc,positive_rebound_adc,peak_to_peak_adc,template_score_sigma,confidence
-1,528,0.052800000,1741,2036.00,295.00,291.00,586.00,14.90,high
-```
+We tested the detector using **CRCNS HC-1**, recording **`d533101`** from experiment **`d5331`**, at **10 kHz**. The benchmark uses **20,000 time-aligned samples (2 seconds)**.
 
-The **30 annotated candidate events** were divided into **19 high-confidence** and **11 moderate-confidence** waveforms. We chose **high-confidence only** for the final headline benchmark because those events are the most reliable reference examples; the moderate ones are valuable context but less certain labels. The confidence categories belong to the *reference annotation*, not to the chip's 1-bit output.
+- **Channel 2:** Input extracellular waveform processed by the detector.
+- **Channel 1:** Separate extracellular recording used offline to identify reference spike timestamps.
+- **Reference CSV:** Contains event timestamps, amplitudes, template scores and confidence labels; it is not a chip input.
 
-### Seeing the reference across both channels
+The reference contains **19 high-confidence** and **11 moderate-confidence** candidate events. We chose the **high-confidence subset** for the final headline benchmark because the weaker annotations are less certain. Their timestamps are still useful when interpreting detections not counted as high-confidence true positives.
 
-**Channel 1 — reference timestamps:**
+### Reference waveforms
 
-![Channel 1 with 19 annotated high-confidence spike timestamps](docs/images/channel_1_overview.png)
+**Channel 1 reference times**
 
-**Channel 1 — individual high-confidence waveforms:**
+![Channel 1 with the 19 high-confidence reference spike timestamps](docs/images/channel_1_overview.png)
 
-![Individual high-confidence spike waveforms on Channel 1](docs/images/channel_1_events_0001.png)
+**Individual high-confidence events on Channel 1**
 
-**Channel 2 — corresponding times on the detector input:**
+![Nineteen individual high-confidence Channel 1 event waveforms](docs/images/channel_1_events_0001.png)
 
-![Channel 2 with the same 19 reference timestamps](docs/images/channel_2_overview.png)
+**The same reference times on the Channel 2 detector input**
 
-**Channel 2 — individual windows at those times:**
+![Channel 2 with corresponding reference timestamps](docs/images/channel_2_overview.png)
 
-![Individual Channel 2 waveform windows at high-confidence reference times](docs/images/channel_2_events_0001.png)
+**Individual Channel 2 signal windows**
 
-The two channels measure different extracellular waveforms, so the exact waveform amplitude and shape need not be identical even when their event times align.
+![Channel 2 windows aligned to the reference spikes](docs/images/channel_2_events_0001.png)
 
-## 3. Testing method and metrics
+The channels record different extracellular waveforms. Their event timings can agree even when their local amplitudes and baselines differ.
 
-For each valid Channel 2 sample, the software model performs the same signed fixed-point EMA arithmetic and threshold comparison as the intended final RTL. Only **actual rising-edge output pulses** are scored. There is **no extra software event merging or refractory suppression**.
+## 3. Evaluation method
 
-A pulse is considered a **true positive (TP)** if it matches a high-confidence reference timestamp within **±1 ms** (**±10 samples at 10 kHz**). Matching is **one-to-one**: each output can match at most one reference, and each reference is matched at most once.
+For each accepted sample, the Python reference model applies the **signed fixed-point EMA and the comparator's pre-update EMA state**. Its output is subjected to the **same 0→1 rising-edge condition as the RTL**. There is no extra merging, minimum-distance filter or refractory suppression.
 
-- **FN:** A high-confidence reference without a matching output.
-- **Unmatched output:** A pulse without a high-confidence reference match.
-- **Moderate-associated output:** A pulse within the allowed interval of an excluded moderate-confidence annotation. These are reported separately as **ambiguous**, rather than declared biologically false.
-- **Scored FP:** A pulse matching neither a high-confidence nor a moderate-confidence reference.
+Each detected pulse is paired **one-to-one** with a reference event within **±1 ms (10 samples)**. We report:
 
-We prioritise **recall** (finding reference spikes) while limiting **unmatched output pulses**, using **precision** and recall-weighted **F2** to compare settings:
+- **True positives (TP):** Detected pulses matching a high-confidence reference.
+- **False negatives (FN):** High-confidence reference events without a match.
+- **Moderate-associated outputs:** Detections near the excluded moderate annotations, marked ambiguous rather than scored as false.
+- **Other unmatched outputs (FP for the high-confidence benchmark):** Remaining detections without a reference association.
 
 $$
-\mathrm{Recall}=\frac{TP}{TP+FN},\qquad
+\mathrm{Recall}=\frac{TP}{TP+FN}, \qquad
 \mathrm{Precision}=\frac{TP}{TP+FP}
 $$
 
 $$
-F_1=\frac{2TP}{2TP+FP+FN},\qquad
-F_2=\frac{5TP}{5TP+4FN+FP}.
+F_1=\frac{2TP}{2TP+FP+FN}, \qquad
+F_2=\frac{5TP}{5TP+4FN+FP}
 $$
 
-Because the reference contains only 19 high-confidence spikes and is not an exhaustive biological annotation, **overall sample accuracy and ROC AUC alone would be misleading**: the large number of background samples can hide missed spikes or excessive duplicate output pulses. Event-level matches and the total pulse count are the main measures in this project.
+We prioritised **recall** while limiting unmatched outputs. F2 gives recall greater weight than precision. Overall sample accuracy is not the main score because the vast majority of time samples contain no reference spike.
 
-### High-confidence-only results
+### Final event-level results and alternatives
 
-| Detector / setting | Output pulses | High matches | Missed high | Near moderate | Other unmatched | High recall | Scored precision |
+| Detector | Pulses | Matched high / 19 | Missed high | Near moderate | Other unmatched | High recall | Scored precision |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Original EMA, bipolar ±150 | 21 | 15/19 | 4 | 2 | 4 | 78.9% | 78.9% |
-| EMA, negative-only −147 | 21 | 16/19 | 3 | 3 | **2** | 84.2% | **88.9%** |
-| **Final EMA, negative-only −143** | **24** | **17/19** | **2** | **3** | **4** | **89.5%** | **81.0%** |
-| Running MAD, negative-only k = 3.835 | 22 | 15/19 | 4 | 2 | 5 | 78.9% | 75.0% |
-| Running MAD, negative-only k = 2.660 | 78 | 18/19 | 1 | 8 | 52 | 94.7% | 25.7% |
+| Original EMA, bipolar ±150 | 21 | 15 | 4 | 2 | 4 | 78.9% | 78.9% |
+| EMA, negative-only −147 | 21 | 16 | 3 | 3 | 2 | 84.2% | 88.9% |
+| **Final EMA, negative-only −143** | **24** | **17** | **2** | **3** | **4** | **89.5%** | **81.0%** |
+| Running MAD, negative-only k = 3.835 | 22 | 15 | 4 | 2 | 5 | 78.9% | 75.0% |
+| Running MAD, negative-only k = 2.660 | 78 | 18 | 1 | 8 | 52 | 94.7% | 25.7% |
 
-At **−143 ADC**, the 24 pulses break down as **17 high-confidence matches + 3 near moderate candidates + 4 other unmatched outputs**. This gives **17/19 = 89.5% recall** and **17/(17+4) = 81.0% ambiguity-aware precision**. If every unmatched-to-high pulse is counted as an FP, precision is instead **17/24 = 70.8%**. Neither convention implies that all unmatched extracellular events are biologically false spikes.
+![High-confidence waveform comparison across fixed EMA and running MAD](docs/images/high_confidence_detector_comparison.png)
 
-![High-confidence spike detection method comparison](docs/images/high_confidence_detector_comparison.png)
+**Including the 11 moderate-confidence candidates** changes the denominator. For the same −143 threshold, the detector matches **20/30 = 66.7%** of all candidate annotations, versus **17/19 = 89.5%** of the high-confidence subset. This is why the published result is explicitly **high-confidence detection**, rather than a claim of complete detection of all extracellular spikes.
 
-![High-confidence threshold and event-metric trade-offs](docs/images/high_confidence_threshold_tradeoff.png)
+### ROC curves
 
-### What if moderate-confidence events are included?
+ROC curves show **true-positive rate versus false-positive rate** as the decision threshold varies. For the fixed EMA detector, the threshold is an ADC amplitude. For the running-MAD alternative, the threshold is a multiple of the current estimated noise level.
 
-The **same detector setting** appears less sensitive when less-certain moderate annotations are also required to count as positives:
+![ROC comparison of fixed negative-only EMA and negative-only running MAD](docs/images/high_confidence_roc_comparison.png)
 
-| Detector / setting | High-confidence only | All 30 candidate annotations |
-| --- | ---: | ---: |
-| EMA, bipolar ±150 | 15/19 = 78.9% | 17/30 = 56.7% |
-| **Final EMA, negative-only −143** | **17/19 = 89.5%** | **20/30 = 66.7%** |
-| Running MAD, negative-only k = 3.835 | 15/19 = 78.9% | 17/30 = 56.7% |
+| Algorithm | Window ROC AUC | Selected threshold | Window TPR | Window FPR |
+| --- | ---: | --- | ---: | ---: |
+| **Fixed EMA, negative-only** | **0.992** | **143 ADC** | **17/19 = 89.5%** | **2/886 = 0.23%** |
+| Running MAD, negative-only | 0.983 | k = 3.835 | 15/19 = 78.9% | 4/886 = 0.45% |
 
-For that reason, **the project's reported performance specifically concerns the 19 high-confidence reference events**. It does not claim reliable detection of all weaker or moderate-confidence waveforms.
+For these curves, **19 high-confidence event windows** and **886 non-overlapping background windows** were scored with a ±1 ms matching window. Moderate annotations and the MAD warm-up region were excluded from background scoring. **ROC false positives count background windows, not individual output pulses**, so window-level AUC is a different statistic from event-level precision.
 
-## 4. Why we tested dynamic MAD—and why the final chip uses fixed EMA
+**Individual ROC plots:**
 
-A fixed threshold is simple, but its sensitivity can change if the background noise becomes louder or quieter. We also tested a causal **running median absolute deviation (MAD)** estimate of noise, using the same EMA-filtered signal:
+![Fixed EMA ROC](docs/images/fixed_ema_roc.png)
 
-$$
-h[n]=x[n]-E[n]
-$$
+![Running MAD ROC](docs/images/running_mad_roc.png)
 
-$$
-m[n]=\mathrm{median}(h_{\mathrm{past}}),\qquad
-MAD[n]=\mathrm{median}(|h_{\mathrm{past}}-m[n]|)
-$$
+## 4. Dynamic MAD comparison
+
+To study a threshold that adapts to changing noise, we tested a causal **median absolute deviation (MAD)** estimator on the EMA high-pass signal:
 
 $$
-\widehat{\sigma}[n]=\frac{MAD[n]}{0.67448975},\qquad
-T[n]=k\widehat{\sigma}[n].
+h[n] = x[n] - E[n], \qquad m[n] = \mathrm{median}(h_{\mathrm{past}})
 $$
 
-The **0.67448975** factor comes from the standard normal distribution: half of its probability lies between **−0.67449** and **+0.67449**, so for roughly Gaussian noise the MAD is about 0.67449 times the standard deviation. Dividing by that factor yields a robust estimate of the noise standard deviation.
+$$
+\mathrm{MAD}[n] = \mathrm{median}\left( |h_{\mathrm{past}} - m[n]| \right)
+$$
 
-The tested Python method calculated the median from a **causal 512-sample history** (after a 128-sample warm-up), updating the estimate for each incoming sample and sweeping the multiplier **k**. This is a **real-time-varying noise estimate** in software, not a fixed sigma predetermined from the whole recording.
+$$
+\widehat{\sigma}[n] = \frac{\mathrm{MAD}[n]}{0.67448975}, \qquad T[n] = k\widehat{\sigma}[n]
+$$
 
-Although it adapts to noise, the exact rolling median needs more memory and comparison logic than the fixed EMA comparator. On the high-confidence benchmark, increasing MAD sensitivity substantially increased unmatched pulses without offering a better overall trade-off than the final −143 ADC EMA setting. **MAD was evaluated as an alternative, not incorporated into the finished ASIC.**
+For a Gaussian background, the constant **0.67448975** is the median of the absolute value of a standard normal variable. The software experiment used the **previous 512 samples**, recalculating the estimate for every new sample after a **128-sample warm-up**. This was a tested alternative, **not part of the final ASIC**.
 
-## 5. Rising-edge output: an important distinction
+Running MAD can adapt its threshold to changing noise, but exact rolling medians require substantially more state and sorting/comparison resources than a fixed threshold. On the high-confidence benchmark, the simpler −143 EMA design provided a better balance of recall, precision, and hardware cost.
 
-The final detector generates a pulse on a new threshold crossing:
+## 5. Fabrication configuration and repository
+
+The completed RTL targets a **1×1 Tiny Tapeout tile using the GF180 process**. The project metadata and synthesis configuration specify:
+
+| Setting | Value |
+| --- | --- |
+| Top module | `tt_um_rs2387_project` |
+| Technology | GF180 (Tiny Tapeout `gf180mcuD` flow) |
+| Tile size | `1x1` |
+| System clock | `20,000,000 Hz` |
+| Physical timing constraint | `CLOCK_PERIOD = 50 ns` |
+| Project source list | All four RTL modules below |
+
+The four files listed in `info.yaml` and `test/Makefile` are:
 
 ```text
-raw_spike:       0 1 1 0 0 0 1 1 0
-filtered_spike:  0 1 0 0 0 0 1 0 0
+src/exponential_moving_average.v
+src/spi_interface.v
+src/spike_detector.v
+src/tt_um_rs2387_project.v
 ```
 
-This prevents *consecutive above-threshold samples* from being reported repeatedly, but **does not merge distinct threshold-crossing runs**. All of the performance figures above count the actual rising-edge output pulses without a Python-only grouping step.
-
-![Zoomed illustration of the real rising-edge output](docs/images/rising_edge_output_zoom.png)
-
-## 6. Repository layout and verification
-
-The layout below follows the actual [GitHub repository](https://github.com/rs2387/tt-neural-spiking-detection/tree/main) rather than adding folders such as `scripts/` or `evaluation/` that are not present in `main`.
+### Repository layout
 
 ```text
 tt-neural-spiking-detection/
 ├── .devcontainer/
-├── .github/
-│   └── workflows/
+├── .github/workflows/         # RTL tests, GDS, precheck and gate-level tests
 ├── .vscode/
 ├── docs/
+│   ├── images/                # README plots and reference illustrations
 │   ├── info.md
-│   ├── one_ema_150thres_20000point.png
-│   ├── spike_signal_20000point_dynamic_thres_double_ema.png
-│   └── images/                       # Figures supplied with this README
+│   ├── get_samples.py
+│   ├── plot_hc1_data.py
+│   ├── vcd_plotter.py
+│   ├── tt_um_rs2387_project_tb.v
+│   └── python_testing_and_results.zip
 ├── src/
 │   ├── config.json
 │   ├── exponential_moving_average.v
-│   ├── spike_detector.v
 │   ├── spi_interface.v
+│   ├── spike_detector.v
 │   └── tt_um_rs2387_project.v
 ├── test/
 │   ├── Makefile
 │   ├── tb.v
-│   └── test.py
-├── .gitignore
-├── LICENSE
-├── README.md
+│   ├── test.py
+│   └── requirements.txt
 ├── info.yaml
-└── tt_instructions.md
+├── LICENSE
+└── README.md
 ```
 
-The **four `src/*.v` modules** implement the intended hardware datapath. `test/tb.v`, `test/test.py` and `test/Makefile` are the repository's Tiny Tapeout/Cocotb simulation entry points; `src/config.json` and `info.yaml` hold the physical-design and project configuration. The additional figure files under `docs/images/` are included with this README package so their relative links work when it is copied into the repository.
+### Build and verification flow
 
-The two-second spike-annotation and threshold comparisons were performed with separate Python analysis scripts and aligned CSV inputs. They measure sample-processing and output-event behaviour rather than a full analogue-electrode-to-silicon system. The repo's existing waveform figures also show early-stage 21-event EMA and 22-event double-EMA experiments, but their counts alone were **not** used as final detection-accuracy measurements.
+Tiny Tapeout's GitHub Actions workflow reads `info.yaml`, synthesizes and places/routes the digital RTL, and runs its **GDS/precheck** and **gate-level test** stages. The simulation entry point is `test/Makefile`; the physical-design configuration is `src/config.json`.
 
-## 7. Scope and conclusion
+For local Cocotb tests in an environment with Icarus Verilog and the test requirements installed:
 
-This is a **completed digital neural spike-detector design** with an SPI input interface, signed 16-bit EMA filtering, a negative-only fixed threshold of **−143 ADC counts**, and an event-based output. The evaluation's principal result is **17/19 high-confidence annotated extracellular spikes detected (89.5% recall)**, with **24 total pulses**, including **4 outputs unmatched to either confidence class**.
+```bash
+cd test
+pip install -r requirements.txt
+make
+```
 
-The performance applies to the specific two-second extracellular benchmark and its annotation convention. It does **not** establish accuracy for every neuron, every recording, or moderate-confidence events; nor is it a claim of fabricated-silicon or clinical performance. The project's central result is a small, explainable digital architecture that can recognise many clearly identifiable extracellular spikes locally, using lightweight synthesizable operations rather than continuous software processing.
+The fabrication deliverable is created by the repository's `.github/workflows/gds.yaml` workflow. **A passing GDS build and Tiny Tapeout precheck are the manufacturing acceptance criteria**; this README documents the design and benchmark rather than constituting a fabrication sign-off itself.
+
+## 6. Conclusion
+
+The finished design is an **SPI-connected, real-time digital neural spike detector** using a signed multiplier-free EMA, a **−143 ADC negative-only comparator**, and a rising-edge event output. On the selected two-second extracellular recording, it identifies **17 of 19 high-confidence annotated spikes**, with **24 output pulses** and **81.0% scored precision** when ambiguous moderate-associated outputs are excluded. The 20 MHz SPI/logic path is designed for **sub-microsecond nominal digital response after ADC-ready**, with no need to transmit the full neural waveform for external spike detection.
+
+The reported performance is specific to this recording, reference annotation and ±1 ms matching rule; it does not establish exhaustive biological, clinical or fabricated-silicon performance.
 
 **License:** Apache-2.0.
