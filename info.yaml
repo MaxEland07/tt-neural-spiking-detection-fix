@@ -36,7 +36,7 @@ pinout:
   ui[7]: ""
 
   # Outputs
-  uo[0]: "Spike Detection Output"
+  uo[0]: "Spike event (800 ns pulse)"
   uo[1]: "SPI Serial Clock (SCLK)"
   uo[2]: "SPI Chip Select (Active Low)"
   uo[3]: "SPI MOSI to ADC"

@@ -1,5 +1,7 @@
 # Real-Time Neural Spike Detector ASIC
 
+> **This copy registers the spike output.** In the [original design](https://github.com/rs2387/tt-neural-spiking-detection) by Ryan John Sabra and Marcus Ho, `uo_out[0]` came straight from the comparator, so it could glitch while each new sample settled, and each event lasted about 25 ns. Here it comes from a flip-flop and every event is a clean **800 ns (16-clock) pulse**. Detection is unchanged: the same 24 events on the test recording.
+
 **UniChip Competition · Tiny Tapeout GF180 · 1 × 1 tile**  
 **Authors:** Ryan John Sabra and Marcus Ho  
 **Top-level Verilog module:** `tt_um_rs2387_project`
@@ -21,9 +23,9 @@ The completed design detects extracellular neural spike events using a **signed 
 | Pulses near moderate-confidence annotations (excluded from scoring) | 3 |
 | Other unmatched pulses | 4 |
 | **Detection threshold** | **`sample - ema < -143`** |
-| **ADC-ready to digital detection** | **< 1 µs nominal at 20 MHz**, excluding ADC acquisition and conversion |
+| **ADC-ready to digital detection** | **≈ 0.95 µs at 20 MHz** (simulated), excluding ADC acquisition and conversion |
 
-The latency figure describes the **digital interface and detection path after the ADC indicates that a conversion is ready**; it is not the ADC's sampling or conversion time. At 20 MHz, the 16-bit SPI read takes approximately 0.8 µs, followed by combinational comparison and the output pulse. The sub-microsecond estimate depends on the external ADC's SPI timing and physical timing closure.
+The latency figure describes the **digital interface and detection path after the ADC indicates that a conversion is ready**; it is not the ADC's sampling or conversion time. At 20 MHz, the 16-bit SPI read takes approximately 0.8 µs, followed by the comparison and one register stage before the output pin. The sub-microsecond estimate depends on the external ADC's SPI timing and physical timing closure.
 
 **Benchmark scope:** The 19 high-confidence spike timestamps were independently annotated from Channel 1. The ASIC itself receives **only Channel 2**. The three outputs near moderate-confidence annotations are not treated as confirmed false detections; if all 24 output pulses are included in the precision denominator, precision is **70.8% (17/24)**. These figures describe agreement with this finite reference, not exhaustive accuracy across all neural activity.
 
@@ -57,7 +59,10 @@ exponential_moving_average                   │
                          rising-edge filter
                               │
                               ▼
-                       uo_out[0]: filtered_spike
+                    800 ns pulse register
+                              │
+                              ▼
+                       uo_out[0]: spike_out
 ```
 
 ### Signed EMA baseline filter
@@ -110,7 +115,7 @@ assign filtered_spike = raw_spike && !previous_raw_spike &&
                         ena && ema_valid && sample_valid;
 ```
 
-The SPI receiver asserts `sample_valid` at a falling edge; the previous-spike register updates on the following rising edge. The output is therefore a **combinational pulse qualified by `sample_valid`**, not a permanently latched or full-cycle registered flag. There is no refractory period or software-style event grouping inside the ASIC.
+The SPI receiver asserts `sample_valid` at a falling edge; the previous-spike register updates on the following rising edge. `filtered_spike` is therefore only valid for half a clock, so it is not sent to the pin directly: it starts a 16-clock (800 ns) pulse on the `spike_out` register, which drives `uo_out[0]`. There is no refractory period or software-style event grouping inside the ASIC.
 
 ![Rising-edge pulse behaviour](docs/images/rising_edge_output_zoom.png)
 
@@ -125,7 +130,7 @@ The final `spi_interface.v` accepts **16-bit, MSB-first SPI Mode 0** words, cont
 | `ena` | Input | Design enable |
 | `ui_in[0]` | Input | ADC SPI MISO |
 | `ui_in[1]` | Input | ADC data-ready, rising-edge indication |
-| `uo_out[0]` | Output | Digital spike event (`filtered_spike`) |
+| `uo_out[0]` | Output | Digital spike event, 800 ns high pulse (`spike_out`) |
 | `uo_out[1]` | Output | SPI SCLK |
 | `uo_out[2]` | Output | SPI CS, active low |
 | `uo_out[3]` | Output | SPI MOSI, tied low |

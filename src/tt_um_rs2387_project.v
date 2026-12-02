@@ -87,12 +87,33 @@ module tt_um_rs2387_project (
     end
 
     // spike event = raw_spike rising 0->1: compared against the previous
-    // value, which only updates on the NEXT edge, so the pulse is visible
-    // combinationally during this cycle
+    // value, which only updates on the NEXT edge
     assign filtered_spike = raw_spike && !previous_raw_spike && ena && ema_valid && sample_valid;
 
-    // bit 0 = spike event, bits 7:0 = unused, sets all to 0
-    assign uo_out = {4'b0000, spi_mosi, spi_cs, spi_sclk, filtered_spike};
+    // The output pin is driven from a flip-flop, not from the comparator, so it
+    // cannot glitch while a new sample settles, and each event is stretched to
+    // SPIKE_PULSE_CLOCKS clocks (800 ns at 20 MHz) so a microcontroller can catch
+    // it. Samples are at least ~21 clocks apart and events at least two samples
+    // apart, so stretched pulses never merge.
+    localparam [4:0] SPIKE_PULSE_CLOCKS = 5'd16;
+    reg       spike_out;
+    reg [4:0] spike_hold;
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            spike_out  <= 1'b0;
+            spike_hold <= 5'd0;
+        end else if (filtered_spike) begin
+            spike_out  <= 1'b1;
+            spike_hold <= SPIKE_PULSE_CLOCKS - 5'd1;
+        end else if (spike_hold != 5'd0) begin
+            spike_hold <= spike_hold - 5'd1;
+        end else begin
+            spike_out  <= 1'b0;
+        end
+    end
+
+    // bit 0 = spike event, bits 7:4 = unused, set to 0
+    assign uo_out = {4'b0000, spi_mosi, spi_cs, spi_sclk, spike_out};
 
    
     // makes bidirectional pins inputs but unused anyway
