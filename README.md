@@ -1,10 +1,35 @@
 # Real-Time Neural Spike Detector ASIC
 
-> **This copy registers the spike output.** In the [original design](https://github.com/rs2387/tt-neural-spiking-detection) by Ryan John Sabra and Marcus Ho, `uo_out[0]` came straight from the comparator, so it could glitch while each new sample settled, and each event lasted about 25 ns. Here it comes from a flip-flop and every event is a clean **800 ns (16-clock) pulse**. Detection is unchanged: the same 24 events on the test recording.
+> **This copy registers the spike output.** In the [original design](https://github.com/rs2387/tt-neural-spiking-detection) by Ryan John Sabra and Marcus Ho, `uo_out[0]` came straight from the comparator, so it could glitch while each new sample settled, and each event lasted about 20 ns. Here it comes from a flip-flop and every event is a clean **800 ns (16-clock) pulse**. Detection is unchanged: the same 24 events on the test recording.
 
 **UniChip Competition · Tiny Tapeout GF180 · 1 × 1 tile**  
 **Authors:** Ryan John Sabra and Marcus Ho  
 **Top-level Verilog module:** `tt_um_rs2387_project`
+
+## What this copy changes: before and after
+
+Both designs were run as routed gate-level netlists on the full 20,000-sample recording, with each gate given its delay at three process corners, and every edge on the spike pin was logged.
+
+![The spike pin before and after at the slow corner: the original gives a 19 ns pulse on a real spike and 1.4 ns false pulses on a sample with no spike; the fixed design gives one 800 ns pulse and nothing on the quiet sample](docs/images/spike_pin_before_after.png)
+
+![Before and after summary: rising edges over the recording, events caught by a polling microcontroller, and setup slack at 20 MHz](docs/images/spike_pin_scorecard.png)
+
+| | Original | This copy |
+| --- | ---: | ---: |
+| Spikes detected | 24 | 24 (same samples) |
+| Rising edges on `uo_out[0]` (typical / slow / fast corner) | 2,766 / 2,367 / 1,285 | **24 / 24 / 24** |
+| False pulses | 1,261 – 2,742 | **0** |
+| Width of a real event pulse | ≈ 19 – 23 ns | **800 ns** |
+| Worst setup slack, slow corner (125 °C, 3.0 V) | **−4.99 ns (fails)** | +1.96 ns |
+| Tile utilisation | 35.8% | 37.0% |
+
+Why the registered output is better:
+
+1. **No false events.** In the original, the comparator drives the pin directly. When each new ADC word arrives, the subtraction settles bit by bit and can briefly read as below −143, so about 12% of samples produced a 1–2 ns glitch with no spike present. A microcontroller on an edge interrupt would count about 100 times more events than really happened. A flip-flop only changes on a clock edge after the logic has settled, so it cannot glitch.
+2. **Every event can be caught.** A 20 ns pulse is missed most of the time by a microcontroller that reads the pin. An 800 ns pulse is caught every time by anything reading the pin at 1.25 MHz or faster.
+3. **It meets timing.** The original's failing path ended at the spike pin. With a register in front of the pin, every corner passes.
+
+Detection is not changed: the same spikes are found and missed. The new pulse starts one clock (50 ns) later than the original's. The glitch counts come from a gate-level simulation with approximate per-gate delays, so real silicon will give different numbers, but a comparator driving a pin glitches and a flip-flop does not. The polling curve is calculated from pulse width and read rate.
 
 ## Final result
 
@@ -28,6 +53,16 @@ The completed design detects extracellular neural spike events using a **signed 
 The latency figure describes the **digital interface and detection path after the ADC indicates that a conversion is ready**; it is not the ADC's sampling or conversion time. At 20 MHz, the 16-bit SPI read takes approximately 0.8 µs, followed by the comparison and one register stage before the output pin. The sub-microsecond estimate depends on the external ADC's SPI timing and physical timing closure.
 
 **Benchmark scope:** The 19 high-confidence spike timestamps were independently annotated from Channel 1. The ASIC itself receives **only Channel 2**. The three outputs near moderate-confidence annotations are not treated as confirmed false detections; if all 24 output pulses are included in the precision denominator, precision is **70.8% (17/24)**. These figures describe agreement with this finite reference, not exhaustive accuracy across all neural activity.
+
+### Every detection on the test recording
+
+These plots come from a bit-exact Python model of the RTL, which gives the same 24 events as the cocotb test.
+
+![The 2-second Channel 2 recording with all 24 detections marked by whether they match a reference spike, and the sample-minus-average signal against the −143 threshold](docs/images/detections_overview.png)
+
+![Each of the 24 detections and the 2 missed reference spikes, zoomed to 2 ms before and 4 ms after](docs/images/detections_zoomed.png)
+
+Two of the unmatched events (#8 at 0.8192 s and #14 at 1.2288 s) are sudden baseline drops of about 400 counts rather than spikes: the average is slow to follow, so the drop crosses the threshold. #15 fires while the average is still catching up after #14. #20 and #21 are one spike counted twice: the signal drifts past the threshold 1 ms before the real spike. The two missed spikes only reach 84 and 114 counts below the average.
 
 ## How did we get there though?
 
